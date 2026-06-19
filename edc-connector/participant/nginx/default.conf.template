@@ -112,7 +112,25 @@ server {
     proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto \$scheme;
   }
+    # Federated Catalog
+  location /${PARTICIPANT}/fc/api/catalog/ {
+    proxy_pass http://federated-catalog:8181/api/catalog/;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Real-IP \$remote_addr;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+  }
 
+  location /${PARTICIPANT}/fc/api/ {
+    proxy_pass http://federated-catalog:8080/api/;
+    proxy_http_version 1.1;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Real-IP \$remote_addr;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+  }
+  
   location ${NGINX_DP_BASE_PATH}/api/ {
     proxy_pass http://dataplane:7050/api/;
     proxy_http_version 1.1;

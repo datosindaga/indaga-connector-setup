@@ -149,6 +149,7 @@ load_conf() {
   IDENTITY_HUB_IMAGE="${IDENTITY_HUB_IMAGE:-registry.itg.es/flythings-stack/flythings-dataspace/api-flythings-dataspace/identity-hub:latest}"
   CONTROLPLANE_IMAGE="${CONTROLPLANE_IMAGE:-registry.itg.es/flythings-stack/flythings-dataspace/api-flythings-dataspace/controlplane:latest}"
   DATAPLANE_IMAGE="${DATAPLANE_IMAGE:-registry.itg.es/flythings-stack/flythings-dataspace/api-flythings-dataspace/dataplane:latest}"
+  FEDERATED_CATALOG_IMAGE="${FEDERATED_CATALOG_IMAGE:-registry.itg.es/flythings-stack/flythings-dataspace/api-flythings-dataspace/federated-catalog:latest}"
   NGINX_IMAGE="${NGINX_IMAGE:-nginx:1.29}"
   VAULT_IMAGE="${VAULT_IMAGE:-hashicorp/vault:1.20}"
 }
@@ -584,6 +585,7 @@ render_service_env_files() {
   render_env_template "${PARTICIPANT_DIR}/env/cp.env" "${RENDERED_ENV_DIR}/cp.env"
   render_env_template "${PARTICIPANT_DIR}/env/dp.env" "${RENDERED_ENV_DIR}/dp.env"
   render_env_template "${PARTICIPANT_DIR}/env/ih.env" "${RENDERED_ENV_DIR}/ih.env"
+  render_env_template "${PARTICIPANT_DIR}/env/fc.env" "${RENDERED_ENV_DIR}/fc.env"
 }
 
 # Ensure nginx templates exist.
@@ -669,6 +671,7 @@ render_envs() {
   echo "  - ${RENDERED_ENV_DIR}/cp.env"
   echo "  - ${RENDERED_ENV_DIR}/dp.env"
   echo "  - ${RENDERED_ENV_DIR}/ih.env"
+  echo "  - ${RENDERED_ENV_DIR}/fc.env"
 }
 
 # Run validation and enforce runtime prerequisites required by connector operations.
@@ -742,7 +745,7 @@ render_all() {
 connector_up() {
   validate_runtime
   render_all
-  compose "edc.yml" up -d controlplane dataplane identity-hub nginx
+  compose "edc.yml" up -d controlplane dataplane identity-hub nginx federated-catalog
 }
 
 # POST JSON payload and treat HTTP 409 as acceptable for idempotent calls.
@@ -775,6 +778,30 @@ post_json_allow_conflict() {
       die "HTTP ${http_code} calling ${url}"
       ;;
   esac
+}
+
+extract_fc_sts_secret() {
+  generate_derived_env
+  load_effective_env 1
+
+  local vault_token encoded_did vault_key secret_value
+  vault_token="$(jq -r '.auth.client_token' "${EDC_VAULT_TOKEN_FILE}")"
+  encoded_did="$(printf '%s' "${DID}" | sed 's/:/%3A/g')"
+  vault_key="${encoded_did}-sts-client-secret"
+
+  secret_value="$(compose "vault.yml" exec -T vault \
+    sh -c "VAULT_ADDR=http://localhost:8200 VAULT_TOKEN='${vault_token}' vault kv get -mount=secret -field=content '${vault_key}'" 2>/dev/null || true)"
+
+  [[ -n "${secret_value}" ]] || die "Could not read FC STS client secret from Vault key: ${vault_key}"
+
+  FC_STS_CLIENT_SECRET="${secret_value}"
+
+  if grep -q 'FC_STS_CLIENT_SECRET' "${PASS_FILE}" 2>/dev/null; then
+    sed -i "s|^export FC_STS_CLIENT_SECRET=.*|export FC_STS_CLIENT_SECRET=${FC_STS_CLIENT_SECRET}|" "${PASS_FILE}"
+  else
+    echo "export FC_STS_CLIENT_SECRET=${FC_STS_CLIENT_SECRET}" >> "${PASS_FILE}"
+  fi
+  echo "Extracted FC STS client secret from Vault"
 }
 
 # Register participant metadata in Identity Hub.
@@ -828,15 +855,19 @@ up() {
   postgres_up
   db_init
   connector_up
+  wait_for_identity_hub_runtime_ready
   register
+  extract_fc_sts_secret
+  render_service_env_files
+  compose "edc.yml" up -d federated-catalog
 }
 
 # Re-render artifacts and reconcile connector services with docker compose.
 reload() {
   validate
   render_all
-  compose "edc.yml" up -d controlplane dataplane identity-hub nginx
-  echo "Compose reconciliation done for controlplane, dataplane, identity-hub and nginx."
+  compose "edc.yml" up -d controlplane dataplane identity-hub nginx federated-catalog
+  echo "Compose reconciliation done for controlplane, dataplane, identity-hub, nginx and federated-catalog."
 }
 
 # Pull new EDC images and recreate only controlplane, dataplane and identity-hub.

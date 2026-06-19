@@ -69,6 +69,23 @@ services:
       start_period: 30s
     extra_hosts:
       - host.docker.internal:host-gateway
+  federated-catalog:
+    container_name: ${COMPOSE_PROJECT_NAME}_federated-catalog
+    image: ${FEDERATED_CATALOG_IMAGE}
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ./env/rendered/fc.env
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/check/liveness"]
+      interval: 10s
+      timeout: 30s
+      retries: 10
+      start_period: 30s
+    extra_hosts:
+      - host.docker.internal:host-gateway
   nginx:
     container_name: ${COMPOSE_PROJECT_NAME}_nginx
     image: ${NGINX_IMAGE}
@@ -83,6 +100,8 @@ services:
     volumes:
       - ./nginx/rendered/default.conf:/etc/nginx/conf.d/default.conf:ro
       - ./nginx/certs:/etc/nginx/certs:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway
 
 volumes:
   postgres-data:
