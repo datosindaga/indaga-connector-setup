@@ -54,6 +54,8 @@ Values related as ENV_VARS in the example can be found in config/.pass file crea
 
 - URL : https://${BASE_URL}/${PARTICIPANT}/cp (found in participant.env)
 - Token : ${AUTH_KEY} (found in config/.pass)
+- FC URL : https://${BASE_URL}/${PARTICIPANT}/fc (found in participant.env)
+- FC Token : ${AUTH_KEY} (found in config/.pass)
 - DID: ${DID} (found in config/.pass)
 - Identity Hub URL: https://${BASE_URL}/${PARTICIPANT}/ih (found in participant.env)
 - Identity Hub Credential: ${IH_API_KEY} (found in config/.pass)

@@ -58,7 +58,8 @@ Commands:
   clean                   Remove rendered folders (env + nginx)
   register                Register this participant in Identity Hub
   up                      Full deployment (vault + runtime + db + connector + register)
-  reload                  Run render + compose up -d for cp/dp/ih/nginx
+  reload                  Run render + compose up -d for cp/dp/ih/fc/nginx
+  deploy-fc|deploy-federated-catalog  Deploy only the federated-catalog service (requires running edc connector)
   debug-open <svc> <target_port> [host_port]
                           Open socat tunnel from host to an internal service port
   debug-close [name|all]  Close one debug tunnel or all tunnels for this participant
@@ -877,11 +878,17 @@ update_edc() {
   docker_ready
 
   echo "Pulling EDC images..."
-  compose "edc.yml" pull controlplane dataplane identity-hub
+  compose "edc.yml" pull controlplane dataplane identity-hub federated-catalog
 
   echo "Recreating EDC containers..."
-  compose "edc.yml" up -d --no-deps --force-recreate controlplane dataplane identity-hub
+  compose "edc.yml" up -d --no-deps --force-recreate controlplane dataplane identity-hub federated-catalog
   echo "EDC update done: controlplane, dataplane, identity-hub recreated."
+}
+
+deploy_fc(){
+  extract_fc_sts_secret
+  render_service_env_files
+  compose "edc.yml" up -d federated-catalog
 }
 
 # Open a socat tunnel from host to an internal service/port for debugging.
@@ -1007,6 +1014,7 @@ case "${ACTION}" in
   down) down ;;
   status) status ;;
   logs) logs ;;
+  deploy-fc|deploy-federated-catalog) deploy_fc ;;
   *)
     print_help
     exit 1
