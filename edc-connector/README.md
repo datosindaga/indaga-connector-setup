@@ -42,7 +42,7 @@ TRUSTED_ISSUER_DID=did:web:cloud.datosindaga.com:issuer
 
 
 PostgreSQL, Vault, Control Plane, Data Plane and Identity Hub run internally in the Docker network.
-Public paths are fixed to `/cp`, `/ih`, and `/dp` for each participant instance.
+Public paths are fixed to `/cp`, `/ih`, `/dp`, and `/fc` for each participant instance.
 `PARTICIPANT` is normalized to lowercase and validated (`a-z`, `0-9`, `-`).
 PostgreSQL user is fixed to the participant name (`PARTICIPANT`).
 PostgreSQL password is auto-generated and persisted in `config/.pass`.
@@ -101,12 +101,12 @@ bash ./setup.sh down
 - `help`: Shows all available commands and examples.
 - `validate`: Checks required tools, Docker availability, required secrets, and host port conflicts.
 - `clean`: Removes `env/rendered` and `nginx/rendered`.
-- `envs`: Re-renders only `cp.env`, `dp.env`, and `ih.env` into `env/rendered` using existing `config/.pass` values.
+- `envs`: Re-renders `cp.env`, `dp.env`, `ih.env`, and `fc.env` into `env/rendered` using existing `config/.pass` values.
 - `proxy`: Re-renders `nginx/rendered/default.conf` using existing `config/.pass` values.
 - `render`: Runs `envs` and `proxy`.
 - `runtime`: Generates runtime env files, rendered service env files, and rendered nginx config.
-- `up`: Runs the full flow (`validate -> vault -> runtime -> postgres -> db init -> connector -> register`).
-- `reload`: Runs `render` and then `docker compose up -d` for `controlplane`, `dataplane`, `identity-hub`, and `nginx`.
+- `up`: Runs the full flow (`validate -> vault -> runtime -> postgres -> db init -> connector -> register -> federated-catalog`).
+- `reload`: Runs `render` and then `docker compose up -d` for `controlplane`, `dataplane`, `identity-hub`, `nginx`, and `federated-catalog`.
 - `debug-open <svc> <target_port> [host_port]`: Starts a `socat` tunnel container to expose an internal service port on host for debugging.
 - `debug-list`: Lists active debug tunnel containers.
 - `debug-close [name|all]`: Removes one debug tunnel container or all tunnels for this participant.
@@ -121,4 +121,5 @@ bash ./setup.sh down
 - `env/rendered/cp.env`
 - `env/rendered/dp.env`
 - `env/rendered/ih.env`
+- `env/rendered/fc.env`
 - `nginx/rendered/default.conf`

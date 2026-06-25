@@ -51,7 +51,7 @@ Usage:
 Commands:
   help                    Show this help
   validate                Validate prerequisites and configuration
-  envs                    Re-render cp/dp/ih from existing secrets (requires first up)
+  envs                    Re-render cp/dp/ih/fc from existing secrets (requires first up)
   proxy                   Re-render nginx config from nginx/default.conf.template (requires first up)
   render                  Run envs + proxy
   runtime                 Render runtime files and nginx config
@@ -153,6 +153,7 @@ load_conf() {
   FEDERATED_CATALOG_IMAGE="${FEDERATED_CATALOG_IMAGE:-registry.itg.es/flythings-stack/flythings-dataspace/api-flythings-dataspace/federated-catalog:latest}"
   NGINX_IMAGE="${NGINX_IMAGE:-nginx:1.29}"
   VAULT_IMAGE="${VAULT_IMAGE:-hashicorp/vault:1.20}"
+  INDAGA_POSTGRES_PASSWORD="${INDAGA_POSTGRES_PASSWORD:-indaga}"
 }
 
 # Compute and normalize derived values from participant.env.
@@ -785,22 +786,21 @@ extract_fc_sts_secret() {
   generate_derived_env
   load_effective_env 1
 
-  local vault_token encoded_did vault_key secret_value
-  vault_token="$(jq -r '.auth.client_token' "${EDC_VAULT_TOKEN_FILE}")"
+  local encoded_did vault_key secret_value
   encoded_did="$(printf '%s' "${DID}" | sed 's/:/%3A/g')"
   vault_key="${encoded_did}-sts-client-secret"
 
-  secret_value="$(compose "vault.yml" exec -T vault \
-    sh -c "VAULT_ADDR=http://localhost:8200 VAULT_TOKEN='${vault_token}' vault kv get -mount=secret -field=content '${vault_key}'" 2>/dev/null || true)"
+  secret_value="$(compose "vault-edc.yml" exec -T vault \
+    sh -c "VAULT_ADDR=http://localhost:8200 VAULT_TOKEN='${VAULT_EDC_TOKEN}' vault kv get -mount=secret -field=content '${vault_key}'" 2>/dev/null || true)"
 
   [[ -n "${secret_value}" ]] || die "Could not read FC STS client secret from Vault key: ${vault_key}"
 
   FC_STS_CLIENT_SECRET="${secret_value}"
 
-  if grep -q 'FC_STS_CLIENT_SECRET' "${PASS_FILE}" 2>/dev/null; then
-    sed -i "s|^export FC_STS_CLIENT_SECRET=.*|export FC_STS_CLIENT_SECRET=${FC_STS_CLIENT_SECRET}|" "${PASS_FILE}"
+  if grep -q 'FC_STS_CLIENT_SECRET' "${PARTICIPANT_PASS_FILE}" 2>/dev/null; then
+    sed -i "s|^export FC_STS_CLIENT_SECRET=.*|export FC_STS_CLIENT_SECRET=${FC_STS_CLIENT_SECRET}|" "${PARTICIPANT_PASS_FILE}"
   else
-    echo "export FC_STS_CLIENT_SECRET=${FC_STS_CLIENT_SECRET}" >> "${PASS_FILE}"
+    echo "export FC_STS_CLIENT_SECRET=${FC_STS_CLIENT_SECRET}" >> "${PARTICIPANT_PASS_FILE}"
   fi
   echo "Extracted FC STS client secret from Vault"
 }
@@ -871,18 +871,27 @@ reload() {
   echo "Compose reconciliation done for controlplane, dataplane, identity-hub, nginx and federated-catalog."
 }
 
+ensure_fc_artifacts() {
+  load_effective_env 1
+  if [[ -z "${FC_STS_CLIENT_SECRET:-}" ]]; then
+    extract_fc_sts_secret
+  fi
+  render_service_env_files
+}
+
 # Pull new EDC images and recreate only controlplane, dataplane and identity-hub.
 update_edc() {
   generate_derived_env
   load_effective_env 0
   docker_ready
+  ensure_fc_artifacts
 
   echo "Pulling EDC images..."
   compose "edc.yml" pull controlplane dataplane identity-hub federated-catalog
 
   echo "Recreating EDC containers..."
   compose "edc.yml" up -d --no-deps --force-recreate controlplane dataplane identity-hub federated-catalog
-  echo "EDC update done: controlplane, dataplane, identity-hub recreated."
+  echo "EDC update done: controlplane, dataplane, identity-hub, federated-catalog recreated."
 }
 
 deploy_fc(){
@@ -976,6 +985,9 @@ clean() {
   echo "  - ${NGINX_DIR}/rendered"
   echo "  - ${PARTICIPANT_PASS_FILE}"
   echo "  - ${PARTICIPANT_DIR}/config/participants.json"
+  echo "Reset to {}:"
+  echo "  - ${PARTICIPANT_DIR}/config/vault-edc-token.json"
+  echo "  - ${PARTICIPANT_DIR}/config/vault-data.json"
 }
 
 # Display compose status for vault and connector stacks.
