@@ -13,7 +13,7 @@ services:
     volumes:
       - pg_connector_data:/var/lib/postgresql/data
   minio:
-    image: "minio/minio:latest"
+    image: "registry.itg.es/public-projects/deploy/devops-deploy-repo/minio:latest"
     ports:
       - "9090:9000"
       - "9091:9091"

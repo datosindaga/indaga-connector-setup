@@ -71,7 +71,7 @@ docker restart indaga-core-connector-1
   - --no-apps
   - --proxy
   - --nginx (depends on --proxy to take effect)
-  - --jwt-sign-key ES256 (Default ES256; options: RS256, ES256)
+  - --jwt-sign-key ES256 (Default RS256; options: RS256, ES256)
 
 ---
 
@@ -86,6 +86,38 @@ After the installation, and after creating the first user. You need to Link Inda
 ---
 
 #### Version update
+
+##### Upgrade to 1.1.0
+
+Existing participants (OAuth 1.x, connector 1.0.x, EDC 0.14.1) are upgraded with `upgrade-1.1.0/upgrade.sh`, one machine at a time.
+It backs up the databases, configuration and images, runs the OAuth and connector SQL migrations in order (skipping the ones
+already applied), recreates OAuth (`alpha`), the connector (`latest`) and the EDC (`latest`, with federated catalog and
+Prometheus), and checks that the DID has not changed. It stops at the first error, before redeploying anything else.
+
+Requirements: root, `docker compose`, `curl`, `openssl`, `jq`, `docker login registry.itg.es`, 2 GB free under `/opt/.backups`.
+
+1. Download the new version of this repository:
+```sh
+cd /tmp && curl -L https://github.com/datosindaga/indaga-connector-setup/archive/refs/heads/main.zip -o deploy.zip
+unzip -q deploy.zip && rm -rf /opt/.indaga-deploy && mv indaga-connector-setup-main /opt/.indaga-deploy && rm deploy.zip
+```
+2. Pre-flight checks (read-only):
+```sh
+sudo bash /opt/.indaga-deploy/indaga-dataspace-connector/upgrade-1.1.0/upgrade.sh check
+```
+3. Upgrade. It prints `BACKUP OK`, `OAUTH OK`, `CONNECTOR OK`, `EDC OK` and `VERIFY OK`:
+```sh
+sudo bash /opt/.indaga-deploy/indaga-dataspace-connector/upgrade-1.1.0/upgrade.sh all
+```
+4. Check the result at any time with `upgrade.sh verify`: images, DID, federated catalog and Prometheus targets.
+
+If a step fails, fix the cause and run `all` again: completed migrations are not applied twice and the first backup stays
+as the rollback point. To go back to the previous versions (databases, configuration and images):
+```sh
+sudo bash /opt/.indaga-deploy/indaga-dataspace-connector/upgrade-1.1.0/upgrade.sh rollback
+```
+The upgraded database is kept as `indaga_upgraded_<date>`. Run `upgrade.sh` without arguments to see every step; paths can be
+overridden with environment variables (e.g. `EDC_DIR=/opt/indaga-edc/<participant>` if the machine has more than one participant).
 
 ##### Docker Compose
 

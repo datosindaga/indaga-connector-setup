@@ -1,0 +1,37 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+
+scrape_configs:
+  - job_name: participant-controlplane
+    static_configs:
+      - targets:
+          - '${COMPOSE_PROJECT_NAME}_controlplane:9464'
+    relabel_configs:
+      - target_label: connector
+        replacement: ${PARTICIPANT_DID}
+
+  - job_name: participant-dataplane
+    static_configs:
+      - targets:
+          - '${COMPOSE_PROJECT_NAME}_dataplane:9464'
+    relabel_configs:
+      - target_label: connector
+        replacement: ${PARTICIPANT_DID}
+
+  - job_name: participant-identity-hub
+    static_configs:
+      - targets:
+          - '${COMPOSE_PROJECT_NAME}_identity-hub:9464'
+    relabel_configs:
+      - target_label: connector
+        replacement: ${PARTICIPANT_DID}
+
+  - job_name: federated-catalog
+    static_configs:
+      - targets:
+          - 'federated-catalog:9464'
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'jvm_.*|http_client_.*|http_server_.*'
+        action: drop

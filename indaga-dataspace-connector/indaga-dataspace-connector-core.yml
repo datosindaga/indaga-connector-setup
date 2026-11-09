@@ -3,7 +3,7 @@ name: indaga-core
 services:
   auth:
     restart: always
-    image: "registry.itg.es/flythings-stack/flythings-oauth/api-flythings-oauth:latest"
+    image: "registry.itg.es/flythings-stack/flythings-oauth/api-flythings-oauth:alpha"
     pull_policy: always
     ports:
       - "8080:8080"

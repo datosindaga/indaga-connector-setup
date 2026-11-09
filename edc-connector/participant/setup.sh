@@ -30,6 +30,7 @@ NGINX_CERT_FILE="${NGINX_CERTS_DIR}/tls.crt"
 NGINX_KEY_FILE="${NGINX_CERTS_DIR}/tls.key"
 NGINX_CABUNDLE_FILE="${NGINX_CERTS_DIR}/ca-bundle.crt"
 RENDERED_DIR="${BASE_DIR}/env/rendered"
+PROMETHEUS_SCRIPT="${PARTICIPANT_DIR}/observability/prometheus.sh"
 
 # Print an error message and terminate the script with a non-zero exit code.
 die() {
@@ -58,7 +59,7 @@ Commands:
   clean                   Remove rendered folders (env + nginx)
   register                Register this participant in Identity Hub
   up                      Full deployment (vault + runtime + db + connector + register)
-  reload                  Run render + compose up -d for cp/dp/ih/fc/nginx
+  reload                  Run render + compose up -d for cp/dp/ih/fc/nginx + prometheus
   deploy-fc|deploy-federated-catalog  Deploy only the federated-catalog service (requires running edc connector)
   debug-open <svc> <target_port> [host_port]
                           Open socat tunnel from host to an internal service port
@@ -67,7 +68,7 @@ Commands:
   debug-list              List active debug tunnels for this participant
   down                    Stop connector and vault stacks and remove volumes
   status                  Show compose status for vault and connector
-  logs [SERVICE]          Show logs (connector or vault services)
+  logs [SERVICE]          Show logs (connector, vault or prometheus services)
 
 Examples:
   bash ./setup.sh validate
@@ -150,7 +151,7 @@ load_conf() {
   IDENTITY_HUB_IMAGE="${IDENTITY_HUB_IMAGE:-registry.itg.es/flythings-stack/flythings-dataspace/api-flythings-dataspace/identity-hub:latest}"
   CONTROLPLANE_IMAGE="${CONTROLPLANE_IMAGE:-registry.itg.es/flythings-stack/flythings-dataspace/api-flythings-dataspace/controlplane:latest}"
   DATAPLANE_IMAGE="${DATAPLANE_IMAGE:-registry.itg.es/flythings-stack/flythings-dataspace/api-flythings-dataspace/dataplane:latest}"
-  FEDERATED_CATALOG_IMAGE="${FEDERATED_CATALOG_IMAGE:-registry.itg.es/flythings-stack/flythings-dataspace/api-flythings-dataspace/federated-catalog:latest}"
+  FEDERATED_CATALOG_IMAGE="${FEDERATED_CATALOG_IMAGE:-registry.itg.es/flythings-stack/flythings-dataspace/api-flythings-dataspace/api-flythings-federated-catalog:latest}"
   NGINX_IMAGE="${NGINX_IMAGE:-nginx:1.29}"
   VAULT_IMAGE="${VAULT_IMAGE:-hashicorp/vault:1.20}"
   INDAGA_POSTGRES_PASSWORD="${INDAGA_POSTGRES_PASSWORD:-indaga}"
@@ -861,6 +862,7 @@ up() {
   extract_fc_sts_secret
   render_service_env_files
   compose "edc.yml" up -d federated-catalog
+  bash "${PROMETHEUS_SCRIPT}" up
 }
 
 # Re-render artifacts and reconcile connector services with docker compose.
@@ -868,7 +870,8 @@ reload() {
   validate
   render_all
   compose "edc.yml" up -d controlplane dataplane identity-hub nginx federated-catalog
-  echo "Compose reconciliation done for controlplane, dataplane, identity-hub, nginx and federated-catalog."
+  bash "${PROMETHEUS_SCRIPT}" up
+  echo "Compose reconciliation done for controlplane, dataplane, identity-hub, nginx, federated-catalog and prometheus."
 }
 
 ensure_fc_artifacts() {
@@ -970,6 +973,8 @@ debug_close() {
 
 # Stop connector and vault compose stacks and remove their named volumes.
 down() {
+  # Prometheus is attached to edc-net: stop it first or the network stays "in use".
+  bash "${PROMETHEUS_SCRIPT}" down
   compose "edc.yml" down -v
   compose "vault-edc.yml" down -v
 }
@@ -994,6 +999,7 @@ clean() {
 status() {
   compose "vault-edc.yml" ps
   compose "edc.yml" ps
+  bash "${PROMETHEUS_SCRIPT}" status
 }
 
 # Show logs for connector services, or vault services when requested.
@@ -1001,6 +1007,7 @@ logs() {
   if [[ -n "${LOG_SERVICE}" ]]; then
     case "${LOG_SERVICE}" in
       vault|vault-init|vault-autounseal) compose "vault-edc.yml" logs --tail=200 -f "${LOG_SERVICE}" ;;
+      prometheus) bash "${PROMETHEUS_SCRIPT}" logs ;;
       *) compose "edc.yml" logs --tail=200 -f "${LOG_SERVICE}" ;;
     esac
   else

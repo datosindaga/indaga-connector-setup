@@ -25,7 +25,7 @@ services:
     env_file:
       - ./env/rendered/ih.env
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:7080/api/check/liveness"]
+      test: ["CMD", "/app/healthcheck", "http://127.0.0.1:7080/api/check/health"]
       interval: 10s
       timeout: 30s
       retries: 10
@@ -44,7 +44,7 @@ services:
     volumes:
       - ./config/participants.json:/etc/participants/participants.json
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:7060/api/check/liveness"]
+      test: ["CMD", "/app/healthcheck", "http://127.0.0.1:7060/api/check/health"]
       interval: 10s
       timeout: 30s
       retries: 10
@@ -62,7 +62,7 @@ services:
     env_file:
       - ./env/rendered/dp.env
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:7050/api/check/liveness"]
+      test: ["CMD", "/app/healthcheck", "http://127.0.0.1:7050/api/check/health"]
       interval: 10s
       timeout: 30s
       retries: 10
