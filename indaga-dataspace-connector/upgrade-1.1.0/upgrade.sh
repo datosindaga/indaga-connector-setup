@@ -49,7 +49,8 @@ prop() { grep -m1 "^$2=" "$1" | cut -d= -f2-; }
 
 edc_env() { (set -a; source "${EDC_DIR}/participant.env"; echo "${!1:-}"); }
 edc_pass() { (source "${EDC_DIR}/config/.pass"; echo "${!1:-}"); }
-edc_project() { edc_env PARTICIPANT | tr '[:upper:]' '[:lower:]'; }
+# Same as setup.sh: PARTICIPANT from participant.env, or the folder name (the Indaga template has no PARTICIPANT line).
+edc_project() { local p; p="$(edc_env PARTICIPANT)"; echo "${p:-$(basename "${EDC_DIR}")}" | tr '[:upper:]' '[:lower:]'; }
 edc_services="controlplane dataplane identity-hub federated-catalog"
 
 # Scheme and port of the participant nginx, as setup.sh renders it (TLS only with the three cert files).
