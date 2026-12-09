@@ -14,6 +14,8 @@
 #   bash upgrade.sh all         # check, backup, pull, oauth, connector, edc, verify
 #   bash upgrade.sh rollback [backup dir]   # restore DBs, config and previous images (ASSUME_YES=1 to skip the prompt)
 #
+# Every EDC participant under /opt/indaga-edc is backed up, upgraded, checked and rolled back; EDC_DIR=/opt/indaga-edc/<p>
+# limits it to one. auth, connector and their DB are shared: one rollback point per machine.
 # Paths follow the standard install; override them with env vars for custom installs.
 # REGISTRY_USER/REGISTRY_TOKEN (deploy token) make 'pull' log in to registry.itg.es first.
 set -euo pipefail
@@ -27,7 +29,9 @@ CORE_YML="${CORE_YML:-${DEPLOY_DIR}/indaga-dataspace-connector-core.yml}"
 DB_YML="${DB_YML:-${DEPLOY_DIR}/indaga-dataspace-connector-databases.yml}"
 AUTH_DIR="${AUTH_DIR:-/opt/indaga-auth}"
 CONN_DIR="${CONN_DIR:-/opt/indaga-dataspace-connector}"
-EDC_DIR="${EDC_DIR:-$(dirname "$(ls -d /opt/indaga-edc/*/setup.sh 2>/dev/null | head -1)" 2>/dev/null || true)}"
+# Every EDC participant of the machine, or only EDC_DIR when set. auth, connector and their DB are shared by all.
+if [[ -n "${EDC_DIR:-}" ]]; then EDC_DIRS="${EDC_DIR}"; else EDC_DIRS="$(ls -d /opt/indaga-edc/*/setup.sh 2>/dev/null | xargs -r -n1 dirname || true)"; fi
+EDC_DIR=""
 PG_USER="${PG_USER:-indaga}"
 PG_DB="${PG_DB:-indaga}"
 AUTH_TAG="${AUTH_TAG:-alpha}"
@@ -53,6 +57,12 @@ edc_pass() { (source "${EDC_DIR}/config/.pass"; echo "${!1:-}"); }
 # Same as setup.sh: PARTICIPANT from participant.env, or the folder name (the Indaga template has no PARTICIPANT line).
 edc_project() { local p; p="$(edc_env PARTICIPANT)"; echo "${p:-$(basename "${EDC_DIR}")}" | tr '[:upper:]' '[:lower:]'; }
 edc_services="controlplane dataplane identity-hub federated-catalog"
+# Runs "$@" once per participant with EDC_DIR pointing to it (the edc_* helpers read EDC_DIR).
+for_each_edc() {
+  [[ -n "${EDC_DIRS}" ]] || die "No EDC participant under /opt/indaga-edc (set EDC_DIR=/opt/indaga-edc/<participant>)."
+  local d
+  for d in ${EDC_DIRS}; do EDC_DIR="${d}"; "$@"; done
+}
 
 # Scheme and port of the participant nginx, as setup.sh renders it (TLS only with the three cert files).
 edc_scheme() { [[ -f "${EDC_DIR}/nginx/certs/tls.crt" && -f "${EDC_DIR}/nginx/certs/tls.key" && -f "${EDC_DIR}/nginx/certs/ca-bundle.crt" ]] && echo https || echo http; }
@@ -111,14 +121,6 @@ check() {
   [[ -n "$(svc_container auth)" && -n "$(svc_container connector)" ]] || die "auth/connector not running (${CORE_YML})."
   echo "    auth:      $(docker inspect -f '{{.Config.Image}}' "$(svc_container auth)")"
   echo "    connector: $(docker inspect -f '{{.Config.Image}}' "$(svc_container connector)")"
-
-  [[ -n "${EDC_DIR}" && -f "${EDC_DIR}/participant.env" && -f "${EDC_DIR}/config/.pass" ]] \
-    || die "EDC participant not found (set EDC_DIR=/opt/indaga-edc/<participant>)."
-  # setup.sh sources it: an unquoted value with spaces makes every command fail.
-  bash -c 'set -e; source "$1"' _ "${EDC_DIR}/participant.env" > /dev/null 2>&1 \
-    || die "${EDC_DIR}/participant.env does not load in bash (quote values with spaces): $(bash -c 'source "$1"' _ "${EDC_DIR}/participant.env" 2>&1 > /dev/null | head -1)"
-  echo "    EDC:       ${EDC_DIR} (participant $(edc_project), $(public_base))"
-  [[ -n "$(edc_pass AUTH_KEY)" ]] || die "AUTH_KEY missing in ${EDC_DIR}/config/.pass."
   # The federated catalog reads connector.contact with INDAGA_POSTGRES_PASSWORD; edc takes it from here.
   [[ -n "$(prop "${CONN_DIR}/application.properties" quarkus.datasource.password)" ]] \
     || die "quarkus.datasource.password not found in ${CONN_DIR}/application.properties."
@@ -131,11 +133,7 @@ check() {
     echo "             Switch ${DB_YML} to ${REGISTRY}/public-projects/deploy/devops-deploy-repo/minio:latest after checking the version."
   fi
 
-  local did kty
-  did="$(edc_curl /did.json)" || true
-  kty="$(echo "${did}" | grep -o '"kty" *: *"[A-Z]*"' | head -1 | grep -o '[A-Z]*"$' | tr -d '"')"
-  [[ -n "${kty}" ]] || die "Could not read $(public_base)/did.json from the local nginx."
-  echo "    DID key:   ${kty}"
+  for_each_edc check_edc
 
   local free
   mkdir -p "${BACKUP_ROOT}"
@@ -143,6 +141,21 @@ check() {
   echo "    free disk: ${free} MB"
   (( free > 2048 )) || die "Less than 2 GB free for backups."
   echo "CHECK OK"
+}
+
+check_edc() {
+  [[ -f "${EDC_DIR}/participant.env" && -f "${EDC_DIR}/config/.pass" ]] \
+    || die "EDC participant not found in ${EDC_DIR} (set EDC_DIR=/opt/indaga-edc/<participant>)."
+  # setup.sh sources it: an unquoted value with spaces makes every command fail.
+  bash -c 'set -e; source "$1"' _ "${EDC_DIR}/participant.env" > /dev/null 2>&1 \
+    || die "${EDC_DIR}/participant.env does not load in bash (quote values with spaces): $(bash -c 'source "$1"' _ "${EDC_DIR}/participant.env" 2>&1 > /dev/null | head -1)"
+  echo "    EDC:       ${EDC_DIR} (participant $(edc_project), $(public_base))"
+  [[ -n "$(edc_pass AUTH_KEY)" ]] || die "AUTH_KEY missing in ${EDC_DIR}/config/.pass."
+  local did kty
+  did="$(edc_curl /did.json)" || true
+  kty="$(echo "${did}" | grep -o '"kty" *: *"[A-Z]*"' | head -1 | grep -o '[A-Z]*"$' | tr -d '"')"
+  [[ -n "${kty}" ]] || die "Could not read $(public_base)/did.json from the local nginx."
+  echo "    DID key:   ${kty}"
 }
 
 backup() {
@@ -155,36 +168,56 @@ backup() {
   docker exec "$(pg_container)" pg_dump -U "${PG_USER}" -Fc "${PG_DB}" > "${dir}/flythings.dump"
   docker exec -i "$(pg_container)" pg_restore -l < "${dir}/flythings.dump" > /dev/null || die "Invalid dump ${dir}/flythings.dump"
 
-  echo "    EDC DB -> edc-postgres.sql"
-  docker exec "$(edc_project)_postgres" sh -c 'pg_dumpall -U "$POSTGRES_USER" --clean --if-exists' > "${dir}/edc-postgres.sql"
-  [[ -s "${dir}/edc-postgres.sql" ]] || die "Empty EDC dump."
-
-  echo "    config -> opt.tgz, EDC folder -> edc/"
+  echo "    config -> opt.tgz"
   tar czf "${dir}/opt.tgz" -P "${DEPLOY_DIR}" "${AUTH_DIR}" "${CONN_DIR}"
-  cp -a "${EDC_DIR}" "${dir}/edc"
-  edc_curl /did.json > "${dir}/did.json"
 
   # A previous run already set the rollback point: what runs now may be upgraded already,
   # so this copy must not move the :pre-1.3.0 tags nor become the rollback point.
-  local first; first="$(cat "${LAST_BACKUP_FILE}" 2>/dev/null || true)"
+  local first point="${dir}"; first="$(cat "${LAST_BACKUP_FILE}" 2>/dev/null || true)"
   if [[ -n "${first}" && -f "${first}/images.txt" ]]; then
-    echo "    images: :pre-1.3.0 kept from the previous run"
-    echo "BACKUP OK: ${dir} (extra copy; rollback still goes to ${first})"
-    return
+    point="${first}"
+  else
+    echo "    auth, connector images -> tagged :pre-1.3.0"
+    tag_pre $(svc_container auth) $(svc_container connector) > "${dir}/images.txt"
   fi
 
-  echo "    images -> tagged :pre-1.3.0"
-  : > "${dir}/images.txt"
-  local c img
-  for c in $(svc_container auth) $(svc_container connector) \
-           $(for s in ${edc_services}; do docker ps -q -f "name=^$(edc_project)_${s}$"; done); do
-    img="$(docker inspect -f '{{.Config.Image}}' "${c}")"
-    docker tag "$(docker inspect -f '{{.Image}}' "${c}")" "${img%:*}:pre-1.3.0"
-    echo "${img}" >> "${dir}/images.txt"
-  done
+  for_each_edc backup_edc "${dir}" "${point}"
 
+  if [[ "${point}" != "${dir}" ]]; then
+    echo "BACKUP OK: ${dir} (extra copy; rollback still goes to ${point})"
+    return
+  fi
   echo "${dir}" > "${LAST_BACKUP_FILE}"
   echo "BACKUP OK: ${dir}"
+}
+
+# Tags the running image of each container as :pre-1.3.0 and prints its reference.
+tag_pre() {
+  local c img
+  for c in "$@"; do
+    img="$(docker inspect -f '{{.Config.Image}}' "${c}")"
+    docker tag "$(docker inspect -f '{{.Image}}' "${c}")" "${img%:*}:pre-1.3.0"
+    echo "${img}"
+  done
+}
+
+# EDC DB, folder, did.json and images of one participant in edc/<participant>/. A participant that is not in the
+# rollback point yet (not upgraded by this script) goes into it, so it can be rolled back too.
+backup_edc() {
+  local dir="$1" point="$2" p target; p="$(edc_project)"
+  target="${dir}/edc/${p}"
+  [[ "${point}" != "${dir}" && ! -d "${point}/edc/${p}" ]] && target="${point}/edc/${p}"
+  mkdir -p "${target}"
+  echo "    EDC ${p} -> ${target}"
+  docker exec "${p}_postgres" sh -c 'pg_dumpall -U "$POSTGRES_USER" --clean --if-exists' > "${target}/postgres.sql"
+  [[ -s "${target}/postgres.sql" ]] || die "Empty EDC dump of ${p}."
+  cp -a "${EDC_DIR}" "${target}/dir"
+  edc_curl /did.json > "${target}/did.json"
+  if [[ "${target}" == "${point}/edc/${p}" ]]; then
+    tag_pre $(for s in ${edc_services}; do docker ps -q -f "name=^${p}_${s}$"; done) >> "${point}/images.txt"
+  else
+    echo "    EDC ${p}: images :pre-1.3.0 kept from the previous run"
+  fi
 }
 
 pull() {
@@ -321,9 +354,12 @@ wait_edc_healthy() {
   die "Not healthy: ${bad}. Logs: bash ${EDC_DIR}/setup.sh logs <service>"
 }
 
-edc() {
+edc() { for_each_edc edc_one; }
+
+edc_one() {
   local dir; dir="$(backup_dir)"
   local p; p="$(edc_project)"
+  [[ -d "${dir}/edc/${p}" ]] || die "The backup ${dir} has no copy of participant ${p}: run 'bash upgrade.sh backup' first."
   step "EDC ${p} -> latest"
 
   # participant.env ships INDAGA_POSTGRES_PASSWORD=indaga: the federated catalog needs the real one.
@@ -349,12 +385,12 @@ edc() {
   (cd "${EDC_DIR}" && bash ./setup.sh debug-close) || true
 
   wait_edc_healthy
-  [[ "$(did_key)" == "$(grep -o '"[xyn]" *: *"[^"]*"' "${dir}/did.json")" ]] \
+  [[ "$(did_key)" == "$(grep -o '"[xyn]" *: *"[^"]*"' "${dir}/edc/${p}/did.json")" ]] \
     || die "The DID key changed ($(public_base)/did.json). Run 'bash upgrade.sh rollback' now."
   echo "    did.json: same key as before"
   prometheus_check
   tenant
-  echo "EDC OK"
+  echo "EDC ${p} OK"
 }
 
 # Prometheus behind nginx with basic auth <participant>:<AUTH_KEY>, as the connector queries it.
@@ -395,30 +431,34 @@ tenant() {
 
 verify() {
   step "Verify"
-  local p; p="$(edc_project)"
   echo "    auth:      $(docker inspect -f '{{.Config.Image}}' "$(svc_container auth)")"
   echo "    connector: $(docker inspect -f '{{.Config.Image}}' "$(svc_container connector)")"
   liquibase_check
+  for_each_edc verify_edc
+  echo "VERIFY OK"
+}
+
+verify_edc() {
+  echo "    EDC $(edc_project):"
   wait_edc_healthy
   echo "    DID key:   $(edc_curl /did.json | grep -o '"kty" *: *"[A-Z]*"' | head -1)"
   echo "    FC liveness: $(edc_curl /fc/api/check/liveness -o /dev/null -w '%{http_code}')"
   prometheus_check
-  echo "VERIFY OK"
 }
 
 rollback() {
   local dir; dir="$(backup_dir "${1:-}")"
   [[ -f "${dir}/images.txt" ]] \
     || die "${dir} is an extra copy taken after the first run, not a rollback point. Use $(cat "${LAST_BACKUP_FILE}" 2>/dev/null)."
+  for_each_edc rollback_edc_check "${dir}"
   step "Rollback from ${dir}"
   if [[ "${ASSUME_YES:-}" != 1 ]]; then
     read -r -p "This restores the DBs and config from ${dir}. Type 'yes' to continue: " answer
     [[ "${answer}" == "yes" ]] || die "Cancelled."
   fi
 
-  local p; p="$(edc_project)"
   core stop auth connector || true
-  for s in ${edc_services} prometheus; do docker stop "${p}_${s}" > /dev/null 2>&1 || true; done
+  for_each_edc edc_stop
 
   # pg_restore --clean cannot drop tables the new versions reference, so restore into a fresh database and swap names.
   # The upgraded database is kept as ${PG_DB}_upgraded_<time> in case something has to be recovered from it.
@@ -431,13 +471,9 @@ rollback() {
     -c "alter database ${PG_DB} rename to ${PG_DB}_upgraded_${stamp}" \
     -c "alter database ${PG_DB}_rollback rename to ${PG_DB}" > /dev/null
   echo "    (upgraded DB kept as ${PG_DB}_upgraded_${stamp})"
-  echo "    EDC DB"
-  docker exec -i "${p}_postgres" sh -c 'psql -q -U "$POSTGRES_USER" -d postgres' < "${dir}/edc-postgres.sql" > "${dir}/edc-restore.log" 2>&1 || true
-  echo "    $(grep -c '^ERROR' "${dir}/edc-restore.log" || true) errors restoring the EDC DB (the role ones are expected), see ${dir}/edc-restore.log"
 
-  echo "    config and EDC folder"
+  echo "    config"
   tar xzf "${dir}/opt.tgz" -P
-  rm -rf "${EDC_DIR}" && cp -a "${dir}/edc" "${EDC_DIR}"
 
   echo "    images"
   local img ref
@@ -447,15 +483,36 @@ rollback() {
     for ref in $(grep -o "${img%:*}:[A-Za-z0-9._-]*" "${CORE_YML}" | sort -u); do
       docker tag "${img%:*}:pre-1.3.0" "${ref}"
     done
-  done < "${dir}/images.txt"
+  done < <(sort -u "${dir}/images.txt")
 
   core up -d --pull never --force-recreate auth connector
+  for_each_edc rollback_edc "${dir}"
+  # Back on the old versions: the next upgrade takes a new rollback point.
+  rm -f "${LAST_BACKUP_FILE}"
+  echo "ROLLBACK DONE. Check the services and the did.json of each participant above"
+}
+
+# Before touching anything: every participant to restore must be in the backup.
+rollback_edc_check() {
+  [[ -d "$1/edc/$(edc_project)/dir" ]] || die "$1 has no copy of participant $(edc_project) (${EDC_DIR})." \
+    "It has: $(ls "$1/edc" 2>/dev/null | tr '\n' ' '). Set EDC_DIR=/opt/indaga-edc/<participant> to restore only those."
+}
+
+edc_stop() {
+  local p s; p="$(edc_project)"
+  for s in ${edc_services} prometheus; do docker stop "${p}_${s}" > /dev/null 2>&1 || true; done
+}
+
+rollback_edc() {
+  local p b; p="$(edc_project)"; b="$1/edc/${p}"
+  echo "    EDC ${p}: DB and folder"
+  docker exec -i "${p}_postgres" sh -c 'psql -q -U "$POSTGRES_USER" -d postgres' < "${b}/postgres.sql" > "${b}/restore.log" 2>&1 || true
+  echo "    $(grep -c '^ERROR' "${b}/restore.log" || true) errors restoring the EDC DB (the role ones are expected), see ${b}/restore.log"
+  rm -rf "${EDC_DIR}" && cp -a "${b}/dir" "${EDC_DIR}"
   # The restored (old) setup.sh reload does not pull, so it recreates with the retagged images.
   (cd "${EDC_DIR}" && bash ./setup.sh reload) || echo "    WARNING: recreate the EDC by hand from ${EDC_DIR}"
   docker restart "${p}_nginx" > /dev/null || true
-  # Back on the old versions: the next upgrade takes a new rollback point.
-  rm -f "${LAST_BACKUP_FILE}"
-  echo "ROLLBACK DONE. Check the services and $(public_base)/did.json"
+  echo "    EDC ${p}: check $(public_base)/did.json"
 }
 
 case "${1:-help}" in

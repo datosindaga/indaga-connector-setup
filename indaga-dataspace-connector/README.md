@@ -128,7 +128,12 @@ as the rollback point. To go back to the previous versions (databases, configura
 sudo bash /opt/.indaga-deploy/indaga-dataspace-connector/upgrade-1.3.0/upgrade.sh rollback
 ```
 The upgraded database is kept as `indaga_upgraded_<date>`. Run `upgrade.sh` without arguments to see every step; paths can be
-overridden with environment variables (e.g. `EDC_DIR=/opt/indaga-edc/<participant>` if the machine has more than one participant).
+overridden with environment variables.
+
+A machine with several EDC participants under `/opt/indaga-edc/` is upgraded in one run: every participant is backed up
+(`edc/<participant>/` in the backup), upgraded, checked and rolled back. Auth, the connector and their database are shared by
+all of them, so there is one rollback point per machine. `EDC_DIR=/opt/indaga-edc/<participant>` limits the EDC steps to one
+participant; a participant upgraded later is added to the same rollback point.
 
 ##### Docker Compose
 
