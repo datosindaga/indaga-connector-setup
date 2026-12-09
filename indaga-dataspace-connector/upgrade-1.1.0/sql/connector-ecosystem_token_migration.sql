@@ -1,7 +1,0 @@
-ROLLBACK;
-BEGIN;
-
-ALTER TABLE connector.ecosystem
-ALTER COLUMN token TYPE TEXT;
-
-COMMIT;

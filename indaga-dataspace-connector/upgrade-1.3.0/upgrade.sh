@@ -1,12 +1,13 @@
 #!/bin/bash
-# Upgrade of an Indaga participant to 1.1.0 (OAuth 2.0 alpha, connector 1.1.0, EDC 1.1.0-0.14.1, Prometheus).
+# Upgrade of an Indaga participant to 1.3.0 (OAuth 2.0 alpha, connector 1.3.0 with Liquibase, EDC latest, Prometheus).
+# Works from 1.0.x and from 1.1.x/1.2.x: the connector schema is migrated by Liquibase when the connector starts.
 #
 # Usage (as root, from the new version of the repo in /opt/.indaga-deploy):
 #   bash upgrade.sh check       # read-only pre-flight, run it first
-#   bash upgrade.sh backup      # DB dumps + config tarball + EDC copy + image tags (pre-1.1.0)
+#   bash upgrade.sh backup      # DB dumps + config tarball + EDC copy + image tags (pre-1.3.0)
 #   bash upgrade.sh pull        # pull every new image before touching anything
 #   bash upgrade.sh oauth       # SQL 1.2.0 (if missing) + 2.0.0, image -> alpha, recreate auth   -> OAUTH OK
-#   bash upgrade.sh connector   # properties + SQL migrations + recreate connector                -> CONNECTOR OK
+#   bash upgrade.sh connector   # properties + recreate connector (Liquibase migrates the schema)  -> CONNECTOR OK
 #   bash upgrade.sh edc         # new setup.sh/edc.yml/env/nginx/observability, update-edc + reload,
 #                               # Prometheus check and tenant FC/Prometheus URLs                    -> EDC OK
 #   bash upgrade.sh verify      # read-only post-checks (images, DID, FC, Prometheus)
@@ -32,7 +33,7 @@ PG_DB="${PG_DB:-indaga}"
 AUTH_TAG="${AUTH_TAG:-alpha}"
 REGISTRY="${REGISTRY:-registry.itg.es}"
 BACKUP_ROOT="${BACKUP_ROOT:-/opt/.backups}"
-LAST_BACKUP_FILE="${BACKUP_ROOT}/upgrade-1.1.0.last"
+LAST_BACKUP_FILE="${BACKUP_ROOT}/upgrade-1.3.0.last"
 STARTUP_TIMEOUT="${STARTUP_TIMEOUT:-300}"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -145,7 +146,7 @@ check() {
 }
 
 backup() {
-  local dir="${BACKUP_ROOT}/upgrade-1.1.0-$(date +%F-%H%M%S)"
+  local dir="${BACKUP_ROOT}/upgrade-1.3.0-$(date +%F-%H%M%S)"
   step "Backup in ${dir}"
   mkdir -p "${dir}"
   chmod 700 "${dir}"
@@ -164,21 +165,21 @@ backup() {
   edc_curl /did.json > "${dir}/did.json"
 
   # A previous run already set the rollback point: what runs now may be upgraded already,
-  # so this copy must not move the :pre-1.1.0 tags nor become the rollback point.
+  # so this copy must not move the :pre-1.3.0 tags nor become the rollback point.
   local first; first="$(cat "${LAST_BACKUP_FILE}" 2>/dev/null || true)"
   if [[ -n "${first}" && -f "${first}/images.txt" ]]; then
-    echo "    images: :pre-1.1.0 kept from the previous run"
+    echo "    images: :pre-1.3.0 kept from the previous run"
     echo "BACKUP OK: ${dir} (extra copy; rollback still goes to ${first})"
     return
   fi
 
-  echo "    images -> tagged :pre-1.1.0"
+  echo "    images -> tagged :pre-1.3.0"
   : > "${dir}/images.txt"
   local c img
   for c in $(svc_container auth) $(svc_container connector) \
            $(for s in ${edc_services}; do docker ps -q -f "name=^$(edc_project)_${s}$"; done); do
     img="$(docker inspect -f '{{.Config.Image}}' "${c}")"
-    docker tag "$(docker inspect -f '{{.Image}}' "${c}")" "${img%:*}:pre-1.1.0"
+    docker tag "$(docker inspect -f '{{.Image}}' "${c}")" "${img%:*}:pre-1.3.0"
     echo "${img}" >> "${dir}/images.txt"
   done
 
@@ -244,8 +245,12 @@ add_property() {
 
 connector() {
   backup_dir > /dev/null
-  step "Connector -> 1.1.0"
-  add_property "${CONN_DIR}/application.properties" transfer.metrics.callback-token "$(openssl rand -hex 24)"
+  step "Connector -> 1.3.0"
+  # 1.3.0 reads the transfer metrics from Prometheus: the callback token of 1.1.x/1.2.x is gone.
+  if grep -q '^transfer.metrics.callback-token=' "${CONN_DIR}/application.properties"; then
+    sed -i '/^transfer.metrics.callback-token=/d' "${CONN_DIR}/application.properties"
+    echo "    - transfer.metrics.callback-token (no longer used)"
+  fi
   # Keep API keys and FlyApp tokens out of the logs.
   local logging='quarkus.log.category."es.itg.flythings.sdk.util.quarkus.client.LoggingFilter".level'
   add_property "${CONN_DIR}/application.properties" "${logging}" WARN
@@ -260,23 +265,28 @@ connector() {
   find "${CONN_DIR}" "${AUTH_DIR}" -maxdepth 1 \( -name '*.bak*' -o -name '*.old' -o -name '*.orig' \) | grep . \
     && echo "    WARNING: Quarkus reads /deployments/config; move the files above out of it" || true
 
-  local f table
-  for f in "${SQL_DIR}"/connector-*.sql; do
-    case "${f}" in
-      *ecosystem*) table=connector.ecosystem ;;
-      *fc_*)       table=connector.fc_asset ;;
-    esac
-    if table_exists "${table}"; then
-      echo "    psql < $(basename "${f}")"; pg < "${f}"
-    else
-      echo "    skip $(basename "${f}"): ${table} does not exist yet (Hibernate creates it)"
-    fi
-  done
-
   local since; since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   core up -d --no-deps --force-recreate connector
   wait_started connector "${since}"
+  liquibase_check "${since}"
   echo "CONNECTOR OK"
+}
+
+# Liquibase migrates the schema at startup; the connector does not start if it fails, so here it only reports.
+liquibase_check() {
+  local since="${1:-}"
+  table_exists connector.databasechangelog || die "connector.databasechangelog missing: Liquibase did not run (is the connector 1.3.0?)."
+  echo "    Liquibase: $(pg_value "select count(*) from connector.databasechangelog") changesets," \
+       "tags: $(pg_value "select string_agg(tag, ',' order by orderexecuted) from connector.databasechangelog where tag is not null")"
+  # Old rows that break a new constraint do not block the start: the FK stays NOT VALID or the old constraint is kept.
+  local invalid
+  invalid="$(pg -tA -c "select conrelid::regclass || '.' || conname from pg_constraint c join pg_namespace n on n.oid = c.connamespace where n.nspname = 'connector' and not convalidated")"
+  [[ -z "${invalid}" ]] || echo "    WARNING: constraints left NOT VALID (old rows break them), fix the data and VALIDATE them: ${invalid//$'\n'/ }"
+  # Unique and enum CHECK constraints that could not be applied only leave a RAISE WARNING in the PostgreSQL log.
+  if [[ -n "${since}" ]]; then
+    docker logs --since "${since}" "$(pg_container)" 2>&1 | grep -E 'WARNING: .*(NOT VALID|not created|not updated)' \
+      | sed 's/^/    WARNING (postgres): /' || true
+  fi
 }
 
 wait_edc_healthy() {
@@ -358,7 +368,7 @@ tenant() {
   local base did rows
   base="https://$(edc_env BASE_URL)/$(edc_project)"
   did="$(edc_pass DID)"; did="${did:-did:web:$(edc_env BASE_URL):$(edc_project)}"
-  table_exists connector.tenant_config || die "connector.tenant_config does not exist (is the connector 1.1.0 up?)."
+  table_exists connector.tenant_config || die "connector.tenant_config does not exist (is the connector 1.3.0 up?)."
   rows="$(pg -tA -c "update connector.tenant_config set
       prometheus_url = coalesce(nullif(prometheus_url, ''), regexp_replace(url, '/cp/?$', '') || '/prometheus'),
       federated_catalog_url = coalesce(nullif(federated_catalog_url, ''), regexp_replace(url, '/cp/?$', '') || '/fc'),
@@ -376,6 +386,7 @@ verify() {
   local p; p="$(edc_project)"
   echo "    auth:      $(docker inspect -f '{{.Config.Image}}' "$(svc_container auth)")"
   echo "    connector: $(docker inspect -f '{{.Config.Image}}' "$(svc_container connector)")"
+  liquibase_check
   wait_edc_healthy
   echo "    DID key:   $(edc_curl /did.json | grep -o '"kty" *: *"[A-Z]*"' | head -1)"
   echo "    FC liveness: $(edc_curl /fc/api/check/liveness -o /dev/null -w '%{http_code}')"
@@ -419,10 +430,10 @@ rollback() {
   echo "    images"
   local img ref
   while read -r img; do
-    docker tag "${img%:*}:pre-1.1.0" "${img}"
+    docker tag "${img%:*}:pre-1.3.0" "${img}"
     # Also the tag the restored compose file asks for, in case the container ran with another one.
     for ref in $(grep -o "${img%:*}:[A-Za-z0-9._-]*" "${CORE_YML}" | sort -u); do
-      docker tag "${img%:*}:pre-1.1.0" "${ref}"
+      docker tag "${img%:*}:pre-1.3.0" "${ref}"
     done
   done < "${dir}/images.txt"
 

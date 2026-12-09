@@ -136,11 +136,9 @@ if [ -z "$NO_APPS" ]; then
     if [ ! -d /opt/indaga-dataspace-connector ]; then
         mkdir /opt/indaga-dataspace-connector && cd /opt/indaga-dataspace-connector
         cp $BASE_DEPLOY_DIR/properties/indaga-dataspace-connector.properties application.properties
-        INDAGA_TRANSFER_METRICS_TOKEN=`cat /dev/urandom | tr -dc 'a-zA-Z0-9' | fold -w 48 | head -n 1`
         sed -i "s/\${INDAGA_POSTGRES_PASSWORD}/${INDAGA_POSTGRES_PASSWORD}/" application.properties
         sed -i "s/\${INDAGA_MINIO_PASSWORD}/${INDAGA_MINIO_PASSWORD}/" application.properties
         sed -i "s#\${INDAGA_SERVICE_DNS}#${INDAGA_SERVICE_DNS}#" application.properties
-        sed -i "s/\${INDAGA_TRANSFER_METRICS_TOKEN}/${INDAGA_TRANSFER_METRICS_TOKEN}/" application.properties
     fi
     #########################################
 fi

@@ -87,12 +87,20 @@ After the installation, and after creating the first user. You need to Link Inda
 
 #### Version update
 
-##### Upgrade to 1.1.0
+##### Upgrade to 1.3.0
 
-Existing participants (OAuth 1.x, connector 1.0.x, EDC 0.14.1) are upgraded with `upgrade-1.1.0/upgrade.sh`, one machine at a time.
-It backs up the databases, configuration and images, runs the OAuth and connector SQL migrations in order (skipping the ones
-already applied), recreates OAuth (`alpha`), the connector (`latest`) and the EDC (`latest`, with federated catalog and
-Prometheus), and checks that the DID has not changed. It stops at the first error, before redeploying anything else.
+Existing participants (connector 1.0.x, 1.1.x or 1.2.x) are upgraded with `upgrade-1.3.0/upgrade.sh`, one machine at a time.
+It backs up the databases, configuration and images, runs the OAuth SQL migrations in order (skipping the ones already
+applied), recreates OAuth (`alpha`), the connector (`latest`) and the EDC (`latest`, with federated catalog and Prometheus),
+and checks that the DID has not changed. It stops at the first error, before redeploying anything else.
+
+From 1.3.0 the connector database is migrated by Liquibase when the connector starts: there are no connector SQL scripts to
+run by hand, also when coming from 1.0.x. Old rows that break a new constraint do not block the start: the constraint is left
+`NOT VALID` or as it was, and `upgrade.sh connector` / `verify` list them.
+
+HTTP Pull transfers now expire 7 days after the token was issued (EDC `fly.edc.dataplane.http.pull.ttl`, default `P7D`): open
+HTTP Pull transfers older than that are completed within a minute of the EDC upgrade. There is no limit on downloads per
+transfer by default.
 
 Requirements: root, `docker compose`, `curl`, `openssl`, `jq`, `docker login registry.itg.es`, 2 GB free under `/opt/.backups`.
 
@@ -103,18 +111,18 @@ unzip -q deploy.zip && rm -rf /opt/.indaga-deploy && mv indaga-connector-setup-m
 ```
 2. Pre-flight checks (read-only):
 ```sh
-sudo bash /opt/.indaga-deploy/indaga-dataspace-connector/upgrade-1.1.0/upgrade.sh check
+sudo bash /opt/.indaga-deploy/indaga-dataspace-connector/upgrade-1.3.0/upgrade.sh check
 ```
 3. Upgrade. It prints `BACKUP OK`, `OAUTH OK`, `CONNECTOR OK`, `EDC OK` and `VERIFY OK`:
 ```sh
-sudo bash /opt/.indaga-deploy/indaga-dataspace-connector/upgrade-1.1.0/upgrade.sh all
+sudo bash /opt/.indaga-deploy/indaga-dataspace-connector/upgrade-1.3.0/upgrade.sh all
 ```
-4. Check the result at any time with `upgrade.sh verify`: images, DID, federated catalog and Prometheus targets.
+4. Check the result at any time with `upgrade.sh verify`: images, Liquibase changesets, DID, federated catalog and Prometheus targets.
 
 If a step fails, fix the cause and run `all` again: completed migrations are not applied twice and the first backup stays
 as the rollback point. To go back to the previous versions (databases, configuration and images):
 ```sh
-sudo bash /opt/.indaga-deploy/indaga-dataspace-connector/upgrade-1.1.0/upgrade.sh rollback
+sudo bash /opt/.indaga-deploy/indaga-dataspace-connector/upgrade-1.3.0/upgrade.sh rollback
 ```
 The upgraded database is kept as `indaga_upgraded_<date>`. Run `upgrade.sh` without arguments to see every step; paths can be
 overridden with environment variables (e.g. `EDC_DIR=/opt/indaga-edc/<participant>` if the machine has more than one participant).
