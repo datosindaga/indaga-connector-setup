@@ -222,6 +222,7 @@ oauth() {
     echo "    flythings.oidc.sig=${sig} (from privateKey.pem)"
   fi
 
+  s3_storage_keys "${AUTH_DIR}/application.properties"
   sed -i "s#\(api-flythings-oauth\):[A-Za-z0-9._-]*#\1:${AUTH_TAG}#" "${CORE_YML}"
   local since; since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   core up -d --no-deps --force-recreate auth
@@ -231,6 +232,15 @@ oauth() {
   table_exists oauth.user_role || die "oauth.user_role was not created by auth 2.0."
   pg_file "${SQL_DIR}/oauth-2.0.0-post.sql"
   echo "OAUTH OK"
+}
+
+# Connector 1.3.0 and OAuth alpha read s3.storage.*; 1.2.x and earlier read s3.minio.*.
+s3_storage_keys() {
+  local file="$1"
+  grep -q '^s3\.minio\.' "${file}" || return 0
+  sed -i -E -e 's/^s3\.minio\.signer-type=/s3.storage.signerType=/' \
+    -e 's/^s3\.minio\.region=.*/s3.storage.region=us-east-1/' -e 's/^s3\.minio\./s3.storage./' "${file}"
+  echo "    s3.minio.* -> s3.storage.* in $(basename "$(dirname "${file}")")"
 }
 
 add_property() {
@@ -255,12 +265,14 @@ connector() {
   local logging='quarkus.log.category."es.itg.flythings.sdk.util.quarkus.client.LoggingFilter".level'
   add_property "${CONN_DIR}/application.properties" "${logging}" WARN
   add_property "${AUTH_DIR}/application.properties" "${logging}" WARN
+  s3_storage_keys "${CONN_DIR}/application.properties"
   # The Indaga template set s3.minio.key=flythings; MinIO's user is the one auth uses. 1.0 never touched MinIO,
   # 1.1 creates its bucket at startup and does not start with the wrong user.
-  local minio_user; minio_user="$(prop "${AUTH_DIR}/application.properties" s3.minio.key)"
-  if [[ -n "${minio_user}" && "$(prop "${CONN_DIR}/application.properties" s3.minio.key)" != "${minio_user}" ]]; then
-    sed -i "s#^s3.minio.key=.*#s3.minio.key=${minio_user}#" "${CONN_DIR}/application.properties"
-    echo "    s3.minio.key=${minio_user} (from the auth properties)"
+  local minio_user; minio_user="$(prop "${AUTH_DIR}/application.properties" s3.storage.key)"
+  minio_user="${minio_user:-$(prop "${AUTH_DIR}/application.properties" s3.minio.key)}"
+  if [[ -n "${minio_user}" && "$(prop "${CONN_DIR}/application.properties" s3.storage.key)" != "${minio_user}" ]]; then
+    sed -i "s#^s3.storage.key=.*#s3.storage.key=${minio_user}#" "${CONN_DIR}/application.properties"
+    echo "    s3.storage.key=${minio_user} (from the auth properties)"
   fi
   find "${CONN_DIR}" "${AUTH_DIR}" -maxdepth 1 \( -name '*.bak*' -o -name '*.old' -o -name '*.orig' \) | grep . \
     && echo "    WARNING: Quarkus reads /deployments/config; move the files above out of it" || true

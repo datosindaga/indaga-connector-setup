@@ -98,6 +98,9 @@ From 1.3.0 the connector database is migrated by Liquibase when the connector st
 run by hand, also when coming from 1.0.x. Old rows that break a new constraint do not block the start: the constraint is left
 `NOT VALID` or as it was, and `upgrade.sh connector` / `verify` list them.
 
+The connector 1.3.0 and OAuth `alpha` read the object storage settings from `s3.storage.*` instead of `s3.minio.*`:
+`upgrade.sh oauth` and `upgrade.sh connector` rename the keys in `application.properties` (the bucket does not change).
+
 HTTP Pull transfers now expire 7 days after the token was issued (EDC `fly.edc.dataplane.http.pull.ttl`, default `P7D`): open
 HTTP Pull transfers older than that are completed within a minute of the EDC upgrade. There is no limit on downloads per
 transfer by default.
