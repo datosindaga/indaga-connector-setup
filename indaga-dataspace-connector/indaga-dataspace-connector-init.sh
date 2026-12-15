@@ -24,7 +24,7 @@ do
             PROXY=TRUE
             shift # past argument
         ;;
-        --kwt-sign-key)
+        --jwt-sign-key)
             JWT_SIGN_KEY="$2"
             shift # past argument
             shift # past argument

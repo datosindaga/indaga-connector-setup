@@ -20,7 +20,7 @@ x-deploy-common:
 
 services:
   auth:
-    image: "registry.itg.es/flythings-stack/flythings-oauth/api-flythings-oauth:latest"
+    image: "registry.itg.es/flythings-stack/flythings-oauth/api-flythings-oauth:alpha"
     ports:
       - "8080:8080"
     configs:
